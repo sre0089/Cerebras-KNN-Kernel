@@ -1,0 +1,76 @@
+param memcpy_params;
+param rows_per_pe: i16;
+param d_dim: i16;
+param K: i16;
+
+const sys_mod = @import_module("<memcpy/memcpy>", memcpy_params);
+
+var X: [rows_per_pe * d_dim] f32;
+var q: [d_dim] f32;
+var out: [K * 2] f32;
+
+var X_ptr: [*]f32 = &X;
+var q_ptr: [*]f32 = &q;
+var out_ptr: [*]f32 = &out;
+
+fn compute() void {
+  if (K >= rows_per_pe) {
+    for (@range(i16, rows_per_pe)) |r| {
+      var dist: f32 = 0.0;
+
+      for (@range(i16, d_dim)) |j| {
+        var diff: f32 = X[r * d_dim + j] - q[j];
+        dist += diff * diff;
+      }
+
+      out[r * 2] = dist;
+      out[r * 2 + 1] = @as(f32, r);
+    }
+  } else {
+    for (@range(i16, K)) |i| {
+      out[i * 2] = 999999.0;
+      out[i * 2 + 1] = -1.0;
+    }
+
+    for (@range(i16, rows_per_pe)) |r| {
+      var dist: f32 = 0.0;
+
+      for (@range(i16, d_dim)) |j| {
+        var diff: f32 = X[r * d_dim + j] - q[j];
+        dist += diff * diff;
+      }
+
+      var idx: f32 = @as(f32, r);
+      var inserted: bool = false;
+
+      for (@range(i16, K)) |pos| {
+        if (!inserted) {
+          var curr_dist: f32 = out[pos * 2];
+          var curr_idx: f32 = out[pos * 2 + 1];
+
+          if ((dist < curr_dist) or ((dist == curr_dist) and (idx < curr_idx))) {
+            var s: i16 = K - 1;
+
+            while (s > pos) : (s -= 1) {
+              out[s * 2] = out[(s - 1) * 2];
+              out[s * 2 + 1] = out[(s - 1) * 2 + 1];
+            }
+
+            out[pos * 2] = dist;
+            out[pos * 2 + 1] = idx;
+            inserted = true;
+          }
+        }
+      }
+    }
+  }
+
+  sys_mod.unblock_cmd_stream();
+}
+
+comptime {
+  @export_symbol(X_ptr, "X");
+  @export_symbol(q_ptr, "q");
+  @export_symbol(out_ptr, "out");
+  @export_symbol(compute);
+}

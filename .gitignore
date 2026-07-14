@@ -1,0 +1,12 @@
+out/
+out_*/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+sim.log
+sim_stats.json
+simconfig.json
+wio_flows_tmpdir.*/
+docker/sdk/
+*.tar.gz

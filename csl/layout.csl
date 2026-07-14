@@ -1,0 +1,31 @@
+param P: i16;
+param rows_per_pe: i16;
+param K: i16;
+param d_dim: i16;
+
+const memcpy = @import_module("<memcpy/get_params>", .{
+  .width = P,
+  .height = P
+});
+
+layout {
+  @set_rectangle(P, P);
+
+  for (@range(i16, P)) |x| {
+    for (@range(i16, P)) |y| {
+
+      
+      @set_tile_code(x, y, "pe_program.csl", .{
+        .memcpy_params = memcpy.get_params(x),
+        .rows_per_pe = rows_per_pe,
+        .K = K,
+        .d_dim = d_dim
+      });
+    }
+  }
+
+  @export_name("X", [*]f32, true);
+  @export_name("q", [*]f32, true);
+  @export_name("out", [*]f32, true);
+  @export_name("compute", fn()void);
+}
