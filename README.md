@@ -1,12 +1,71 @@
 # Cerebras KNN Kernel
 
-How many distances does the host need to collect to find the two nearest points?
-In this Cerebras CSL kernel, each processing element sends back just its two best
-candidates. Python handles the final merge.
+This repository documents a Cerebras CSL implementation of a Top-K nearest-neighbor kernel. The code shards a database matrix across a `P x P` grid of Cerebras processing elements, computes squared L2 distances on device, maintains PE-local Top-K candidates, and performs the final global merge on the Python host.
 
-## Follow one query through four processing elements
+## What This Implements
 
-Take a query at `(0, 0)` and ask for the two nearest points. The host sends the same query
+- `D`: a database matrix with shape `(N, d)`
+- `q`: a query vector with shape `(d,)`
+- `K`: the number of nearest rows to return
+- `P`: the width and height of the PE grid
+
+Each processing element (PE) computes the squared Euclidean distance for its local rows.
+
+```text
+dist(row, q) = sum((row[j] - q[j])^2)
+```
+
+Each PE emits up to `K` `(distance, local_index)` candidates. The host maps local indices back to global row indices and sorts by `(distance, index)` to produce deterministic Top-K output.
+
+## Repository Layout
+
+```text
+.
++-- csl/
+|   +-- layout.csl          # P x P PE layout and exported symbols
+|   +-- pe_program.csl      # PE-local distance and Top-K kernel
++-- host/
+|   +-- run.py              # Host-side sharding, memcpy, launch, merge
+|   +-- reference.py        # NumPy oracle and deterministic test cases
++-- tests/
+|   +-- original_grader_tests/
+|       +-- test_correctness.py
+|       +-- conftest.py
++-- docker/
+|   +-- Dockerfile
+|   +-- README.md
++-- docs/
+|   +-- architecture.md
+|   +-- algorithm.md
+|   +-- sdk-notes.md
++-- DESIGN.md
++-- DEVELOPMENT_LOG.md
++-- LIMITATIONS.md
+```
+
+## Architecture Summary
+
+```text
+Host Python
+  - generates or loads D and q
+  - shards D into P * P row blocks
+  - copies one shard and one query copy to each PE
+          |
+          v
+Cerebras P x P PE grid
+  - each PE computes squared L2 distances for local rows
+  - each PE keeps local Top-K candidates
+          |
+          v
+Host Python
+  - reads all PE-local candidates
+  - converts local indices to global indices
+  - performs final deterministic Top-K merge
+```
+
+## Worked Example on a 2 × 2 Grid
+
+For `q = (0, 0)` and `K = 2`, the database contains 12 points. The host sends the same query
 to every processing element (PE) in a 2 × 2 grid. Each PE keeps two of its three rows.
 The table shows candidates as **global row ID → squared distance** after the host restores the offsets.
 
@@ -15,8 +74,8 @@ The table shows candidates as **global row ID → squared distance** after the h
 | **Row 0** | PE 0 · rows 0–2 · **1 → 1**, 2 → 4 | PE 1 · rows 3–5 · **3 → 1**, 4 → 9 |
 | **Row 1** | PE 2 · rows 6–8 · 7 → 1, 6 → 4 | PE 3 · rows 9–11 · 9 → 2, 10 → 5 |
 
-Three rows tie at distance 1. The host sorts by distance and then original row ID, so
-**rows 1 and 3 win**. Row 7 loses the tie even though it won its own shard.
+Rows 1, 3 and 7 tie at squared distance 1. The row ID breaks the tie, so the
+host returns **rows 1 and 3**. Row 7 ranks first on PE 2 and third overall.
 
 ```mermaid
 flowchart LR
@@ -58,24 +117,33 @@ Compare the [local selection](csl/pe_program.csl) with the [host merge](host/run
 
 </details>
 
-## Why the local top K is enough
+## Key Files
 
-A point in third place on its own shard already has two points ahead of it.
-It can't finish in the global top two. The same argument works for any `K`
-as long as the local and global comparisons break ties in the same order.
+- [`csl/layout.csl`](csl/layout.csl) configures the `P x P` PE rectangle, imports memcpy parameters, assigns `pe_program.csl` to every PE, and exports `X`, `q`, `out`, and `compute`.
+- [`csl/pe_program.csl`](csl/pe_program.csl) contains the PE kernel. It computes squared L2 distance for each local row and maintains local Top-K output.
+- [`host/run.py`](host/run.py) handles host/device memory movement, kernel launch, result collection, and global merge.
+- [`host/reference.py`](host/reference.py) contains a NumPy implementation used as the correctness oracle.
 
-The [host](host/run.py) splits an `N × d` matrix across a `P × P` grid,
-pads uneven shards and copies the same query to each PE. The
-[CSL kernel](csl/pe_program.csl) sums the squared differences across the `d`
-coordinates and keeps up to `K` candidates per shard. The host converts local
-indices back to row IDs and merges the results.
+## Original Correctness Coverage
 
-## Verification
+The [original tests](tests/original_grader_tests) covered the following cases.
 
-The [original tests](tests/original_grader_tests) cover uneven shards, duplicate
-rows, all-equal distances and both small and large `K`. The
-[development log](DEVELOPMENT_LOG.md) records the original run. The device tests haven't
-been rerun in this reorganized copy. They require the Cerebras SDK.
-The example above checks the merge on CPU only.
+- baseline workload
+- `K = 1`
+- large `K`
+- uneven `N` not divisible by `P * P`
+- all rows equal
+- duplicate rows at different indices
 
-[Grid layout](csl/layout.csl) · [Design](DESIGN.md) · [Limitations](LIMITATIONS.md) · [SDK notes](docs/sdk-notes.md)
+The [development log](DEVELOPMENT_LOG.md) records a successful run of the original harness.
+
+## Current Status
+
+The host still replicates the query and merges the candidates. Moving both operations
+onto the fabric would reduce the work the Python host handles for each query.
+
+The Cerebras SDK is required to run the kernel and is distributed separately.
+The device tests have not been rerun in this reorganized repository.
+The NumPy example checks the selection and merge on CPU only.
+
+[Design](DESIGN.md) · [Limitations](LIMITATIONS.md) · [SDK notes](docs/sdk-notes.md)
